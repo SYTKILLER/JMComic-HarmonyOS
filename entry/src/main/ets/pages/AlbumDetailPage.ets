@@ -70,6 +70,7 @@ struct AlbumDetailPage {
   @State dragY: number = 0;
   private dragStartX: number = 0;
   private dragStartY: number = 0;
+  private dragStartSide: number = 0;
   private hasPannedCapsule: boolean = false;
   private readonly capsuleExpandedW: number = 60;
   private readonly capsuleExpandedH: number = 170;
@@ -669,6 +670,7 @@ struct AlbumDetailPage {
   private beginCapsuleDrag(): void {
     this.dragStartX = this.getCapsuleDockX();
     this.dragStartY = this.getCapsuleCurrentY();
+    this.dragStartSide = this.capsuleSide;
     this.dragX = this.dragStartX;
     this.dragY = this.dragStartY;
     this.hasPannedCapsule = false;
@@ -685,8 +687,11 @@ struct AlbumDetailPage {
     let nextY = this.dragStartY + offsetY;
     this.dragX = Math.max(-36, Math.min(this.containerW - w + 36, nextX));
     this.dragY = this.clampCapsuleY(nextY, h);
-    this.willCollapseOnDrop = !this.isCapsuleCollapsed &&
-      (this.dragX < -14 || this.dragX > this.containerW - w + 14);
+    // 两段式收起：仅往当前已停靠边外侧拖越阈值才进入收起预览；跨边拖动只换边吸附不收起
+    this.willCollapseOnDrop = !this.isCapsuleCollapsed && (
+      (this.dragStartSide === 2 && this.dragX < -14) ||
+      (this.dragStartSide === 0 && this.dragX > this.containerW - w + 14)
+    );
   }
 
   private finishCapsuleDrag(): void {
@@ -702,9 +707,12 @@ struct AlbumDetailPage {
     let h = this.getCapsuleHeight();
     let centerX = this.dragX + w / 2;
     let targetSide = centerX < this.containerW / 2 ? 2 : 0;
-    let shouldCollapse = this.isCapsuleCollapsed ||
-      (targetSide === 2 && this.dragX < -14) ||
-      (targetSide === 0 && this.dragX > this.containerW - w + 14);
+    let shouldCollapse = this.isCapsuleCollapsed || (
+      targetSide === this.dragStartSide && (
+        (targetSide === 2 && this.dragX < -14) ||
+        (targetSide === 0 && this.dragX > this.containerW - w + 14)
+      )
+    );
     let newCenterFromBottom = this.containerH - this.bottomSafeHeight - (this.dragY + h / 2);
     this.hasPannedCapsule = false;
     this.getUIContext().animateTo({ duration: 350, curve: curves.springMotion() }, () => {

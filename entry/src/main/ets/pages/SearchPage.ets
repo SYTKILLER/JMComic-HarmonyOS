@@ -977,7 +977,7 @@ struct SearchPage {
         .backdropBlur(20)
         .zIndex(10)
 
-        // 搜索态瘦身纯图标侧边胶囊：上一页 / 紧凑页码 / 筛选主操作 / 下一页；支持长按拖拽与贴边半隐收起
+        // 搜索态瘦身侧边胶囊：上一页 / 排序状态 / 页码 / 下一页；支持两段式吸附与贴边半隐收起
         if (this.hasSearched && this.keyword.trim().length > 0
           && !/^\d+$/.test(this.keyword.trim())) {
           SmartSideBar({
@@ -990,11 +990,12 @@ struct SearchPage {
                   enabled: this.currentPage > 1
                 } as SideBarItemData] : []),
               {
-                label: `${this.currentPage}/${this.totalPages}`
+                label: ORDER_NAME_MAP[this.filterOrder] ?? '最新',
+                // 未拿到总数时不显示副标题，避免闪一下"共 0 部"
+                subLabel: this.totalCount > 0 ? `共 ${this.totalCount} 部` : ''
               } as SideBarItemData,
               {
-                icon: $r('sys.symbol.slider_horizontal_2'),
-                highlight: true
+                label: `${this.currentPage}/${this.totalPages}`
               } as SideBarItemData,
               ...(!this.scrollMode
                 ? [{
@@ -1004,25 +1005,22 @@ struct SearchPage {
                 } as SideBarItemData] : [])
             ],
             onItemClick: (index: number) => {
-              // 翻页模式 index 0=上一页、1=页码跳转、2=筛选、3=下一页；
-              // 滚动模式 index 0=页码跳转、1=筛选
+              // 翻页模式 index 0=上一页、1=排序（纯展示）、2=页码跳转、3=下一页；
+              // 滚动模式 index 0=排序（纯展示）、1=页码跳转
               if (this.scrollMode) {
-                if (index === 0) {
+                if (index === 1) {
                   this.openPageJumpDialog();
-                } else if (index === 1) {
-                  this.showFilterSheet = true;
                 }
                 return;
               }
               if (index === 0) {
                 this.goToPage(this.currentPage - 1);
-              } else if (index === 1) {
-                this.openPageJumpDialog();
               } else if (index === 2) {
-                this.showFilterSheet = true;
+                this.openPageJumpDialog();
               } else if (index === 3) {
                 this.goToPage(this.currentPage + 1);
               }
+              // index 1 = 排序，纯展示，不响应点击
             },
             defaultDock: 1,
             storageKey: 'searchSideBar'

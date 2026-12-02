@@ -95,6 +95,7 @@ export struct SmartSideBar {
   @State private dragY: number = 0;
   private dragStartX: number = 0;
   private dragStartY: number = 0;
+  private dragStartDock: number = DOCK_RIGHT;
   private hasPanned: boolean = false;
 
   private savedDock: number = DOCK_RIGHT;
@@ -219,6 +220,7 @@ export struct SmartSideBar {
   private beginDrag(): void {
     this.dragStartX = this.getDockX();
     this.dragStartY = this.getDockY();
+    this.dragStartDock = this.dock;
     this.dragX = this.dragStartX;
     this.dragY = this.dragStartY;
     this.hasPanned = false;
@@ -226,6 +228,16 @@ export struct SmartSideBar {
     this.getUIContext().animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
       this.isDragging = true;
     });
+  }
+
+  private isPastCollapseEdge(dock: number, x: number, y: number, w: number, h: number): boolean {
+    if (dock === DOCK_LEFT) {
+      return x < -COLLAPSE_THRESHOLD;
+    }
+    if (dock === DOCK_RIGHT) {
+      return x > this.containerW - w + COLLAPSE_THRESHOLD;
+    }
+    return y > this.containerH - h + COLLAPSE_THRESHOLD;
   }
 
   private updateDrag(offsetX: number, offsetY: number): void {
@@ -237,11 +249,9 @@ export struct SmartSideBar {
     let topLimit = this.topSafeHeight + 56;
     let maxDragY = this.containerH - h + COLLAPSE_OVERSHOOT;
     this.dragY = Math.max(topLimit, Math.min(maxDragY, nextY));
-    this.willCollapseOnDrop = !this.isCollapsed && (
-      this.dragX < -COLLAPSE_THRESHOLD ||
-      this.dragX > this.containerW - w + COLLAPSE_THRESHOLD ||
-      this.dragY > this.containerH - h + COLLAPSE_THRESHOLD
-    );
+    // 两段式收起：仅往当前已停靠边外侧拖动越过阈值才进入收起预览；跨边拖动只旋转吸附不收起
+    this.willCollapseOnDrop = !this.isCollapsed &&
+      this.isPastCollapseEdge(this.dragStartDock, this.dragX, this.dragY, w, h);
   }
 
   private finishDrag(): void {
@@ -273,10 +283,10 @@ export struct SmartSideBar {
       targetDock = DOCK_BOTTOM;
     }
 
+    // 第一次跨边拖拽仅完成旋转与吸附；已在目标边停靠时再向外拖越阈值才收起
     let shouldCollapse = this.isCollapsed ||
-      (targetDock === DOCK_LEFT && this.dragX < -COLLAPSE_THRESHOLD) ||
-      (targetDock === DOCK_RIGHT && this.dragX > this.containerW - w + COLLAPSE_THRESHOLD) ||
-      (targetDock === DOCK_BOTTOM && this.dragY > this.containerH - h + COLLAPSE_THRESHOLD);
+      (targetDock === this.dragStartDock &&
+        this.isPastCollapseEdge(targetDock, this.dragX, this.dragY, w, h));
 
     let nextOffset = targetDock === DOCK_BOTTOM ? centerX : centerY;
     this.hasPanned = false;
@@ -606,13 +616,16 @@ export struct SideBarItem {
         if (this.subLabel.length > 0) {
           Text(this.subLabel)
             .fontSize(9)
+            .minFontSize(7)
+            .maxFontSize(9)
             .maxLines(1)
             .textAlign(TextAlign.Center)
+            .fontFeature('"tnum" 1')
             .fontColor(this.isEnabled ? this.labelColor : this.disabledColor)
         }
       }
       .width(this.isHorizontal ? undefined : 46)
-      .height(this.isHorizontal ? 44 : 32)
+      .height(this.isHorizontal ? 44 : (this.subLabel.length > 0 ? 36 : 32))
       .padding(this.isHorizontal ? { left: 8, right: 8 } : { left: 2, right: 2 })
       .justifyContent(FlexAlign.Center)
       .onClick(() => {
