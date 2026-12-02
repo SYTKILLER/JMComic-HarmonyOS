@@ -1052,7 +1052,7 @@ struct SearchPage {
   @Builder
   FilterIconButton() {
     Stack() {
-      SymbolGlyph($r('sys.symbol.gearshape'))
+      SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
         .fontSize(20)
         .fontColor([$r('app.color.text_primary')])
     }
