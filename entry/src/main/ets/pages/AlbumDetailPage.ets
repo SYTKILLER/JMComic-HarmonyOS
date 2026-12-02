@@ -1,5 +1,4 @@
 import { common } from '@kit.AbilityKit';
-import { curves } from '@kit.ArkUI';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -15,6 +14,7 @@ import { JmAlbumDetail, JmPhotoInfo, JmTagInfo, JmRelatedWork,
 import { navPush, navPop, navReplace } from '../common/NavHelper';
 import { AlbumDetailParams, ImageViewerParams, SearchPageParams, CommentPageParams } from '../common/RouteParams';
 import { HAIRLINE_BORDER } from '../common/UiEffects';
+import { SmartSideBar, SideBarItemData } from '../common/SmartSideBar';
 import { FavoriteFolderDialog, loadLatestFavoriteFolders, normalizeFavoriteFolders } from '../common/FavoriteFolderDialog';
 import { DataRepository, DataPolicy } from '../repository/DataRepository';
 import { AlbumDetailSnapshot } from '../repository/AlbumDetailProvider';
@@ -49,33 +49,8 @@ struct AlbumDetailPage {
   @State showDownloadGuideSheet: boolean = false;
   /** 收藏夹选择弹窗控制器（NavDestination 页必须可空并在回调中创建） */
   private favFolderDialog: CustomDialogController | null = null;
-  // 智感握姿按钮落位（Index 全局策略层唯一写入：0=右下默认位，2=左下），本页只读消费
-  @StorageProp('gripBtnPos') @Watch('onGripPosChanged') gripBtnPos: number = 0;
   /** 是否在详情页显示智感握姿悬浮胶囊（由设置页控制，默认开启） */
   @State showGripCapsule: boolean = true;
-  /** 胶囊当前停靠侧：0=右侧，2=左侧（握姿变化时同步更新；手动拖拽仅临时覆盖） */
-  @State capsuleSide: number = 0;
-  /** 胶囊是否处于贴边半隐把手收起态（24×64vp，静默持久化） */
-  @State isCapsuleCollapsed: boolean = false;
-  /** 胶囊中心距底安全区偏移（vp，静默持久化，默认 317） */
-  @State capsuleCenterFromBottom: number = 317;
-  /** 全屏承载层尺寸，用于拖拽边界约束与左右吸附 */
-  @State containerW: number = 0;
-  @State containerH: number = 0;
-  /** 是否处于长按拖拽态 */
-  @State isDraggingCapsule: boolean = false;
-  /** 拖拽越过边缘阈值、松手将收起的视觉预览态 */
-  @State willCollapseOnDrop: boolean = false;
-  @State dragX: number = 0;
-  @State dragY: number = 0;
-  private dragStartX: number = 0;
-  private dragStartY: number = 0;
-  private dragStartSide: number = 0;
-  private hasPannedCapsule: boolean = false;
-  private readonly capsuleExpandedW: number = 60;
-  private readonly capsuleExpandedH: number = 170;
-  private readonly capsuleCollapsedW: number = 24;
-  private readonly capsuleCollapsedH: number = 64;
   private lastReadChapterId: string = '';
   private albumId: number = 0;
   private apiService: ApiService = ApiService.getInstance();
@@ -94,9 +69,6 @@ struct AlbumDetailPage {
     }
     this.cacheManager = await CacheManager.getInstance();
     this.showGripCapsule = this.cacheManager.isDetailGripCapsuleEnabled();
-    this.isCapsuleCollapsed = this.cacheManager.isDetailGripCapsuleCollapsed();
-    this.capsuleCenterFromBottom = this.cacheManager.getDetailGripCapsuleCenterY(317);
-    this.capsuleSide = this.gripBtnPos;
     this.loadDetail();
   }
 
@@ -620,120 +592,6 @@ struct AlbumDetailPage {
     .alignItems(HorizontalAlign.Start)
   }
 
-  /** 握持姿态切换：展开态与收起态均自动换边，收起态保持收起不自动展开 */
-  private onGripPosChanged(): void {
-    if (this.isDraggingCapsule) return;
-    if (this.capsuleSide === this.gripBtnPos) return;
-    this.getUIContext().animateTo({ duration: 350, curve: curves.springMotion() }, () => {
-      this.capsuleSide = this.gripBtnPos;
-    });
-  }
-
-  private getCapsuleWidth(): number {
-    return this.isCapsuleCollapsed ? this.capsuleCollapsedW : this.capsuleExpandedW;
-  }
-
-  private getCapsuleHeight(): number {
-    return this.isCapsuleCollapsed ? this.capsuleCollapsedH : this.capsuleExpandedH;
-  }
-
-  private getCapsuleDockMargin(): number {
-    return this.isCapsuleCollapsed ? 0 : 12;
-  }
-
-  private getCapsuleDockX(): number {
-    let w = this.getCapsuleWidth();
-    let margin = this.getCapsuleDockMargin();
-    return this.capsuleSide === 0 ? Math.max(0, this.containerW - w - margin) : margin;
-  }
-
-  private clampCapsuleY(rawY: number, height: number): number {
-    let topLimit = this.topSafeHeight + 56;
-    let bottomLimit = this.bottomSafeHeight + 24;
-    let maxY = Math.max(topLimit, this.containerH - bottomLimit - height);
-    return Math.max(topLimit, Math.min(maxY, rawY));
-  }
-
-  private getCapsuleCurrentX(): number {
-    return this.isDraggingCapsule ? this.dragX : this.getCapsuleDockX();
-  }
-
-  private getCapsuleCurrentY(): number {
-    if (this.isDraggingCapsule) {
-      return this.dragY;
-    }
-    let h = this.getCapsuleHeight();
-    let rawY = this.containerH - this.bottomSafeHeight - this.capsuleCenterFromBottom - h / 2;
-    return this.clampCapsuleY(rawY, h);
-  }
-
-  private beginCapsuleDrag(): void {
-    this.dragStartX = this.getCapsuleDockX();
-    this.dragStartY = this.getCapsuleCurrentY();
-    this.dragStartSide = this.capsuleSide;
-    this.dragX = this.dragStartX;
-    this.dragY = this.dragStartY;
-    this.hasPannedCapsule = false;
-    this.willCollapseOnDrop = false;
-    this.getUIContext().animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
-      this.isDraggingCapsule = true;
-    });
-  }
-
-  private updateCapsuleDrag(offsetX: number, offsetY: number): void {
-    let w = this.getCapsuleWidth();
-    let h = this.getCapsuleHeight();
-    let nextX = this.dragStartX + offsetX;
-    let nextY = this.dragStartY + offsetY;
-    this.dragX = Math.max(-36, Math.min(this.containerW - w + 36, nextX));
-    this.dragY = this.clampCapsuleY(nextY, h);
-    // 两段式收起：仅往当前已停靠边外侧拖越阈值才进入收起预览；跨边拖动只换边吸附不收起
-    this.willCollapseOnDrop = !this.isCapsuleCollapsed && (
-      (this.dragStartSide === 2 && this.dragX < -14) ||
-      (this.dragStartSide === 0 && this.dragX > this.containerW - w + 14)
-    );
-  }
-
-  private finishCapsuleDrag(): void {
-    if (!this.isDraggingCapsule) return;
-    if (!this.hasPannedCapsule) {
-      this.getUIContext().animateTo({ duration: 180, curve: curves.springMotion() }, () => {
-        this.isDraggingCapsule = false;
-        this.willCollapseOnDrop = false;
-      });
-      return;
-    }
-    let w = this.getCapsuleWidth();
-    let h = this.getCapsuleHeight();
-    let centerX = this.dragX + w / 2;
-    let targetSide = centerX < this.containerW / 2 ? 2 : 0;
-    let shouldCollapse = this.isCapsuleCollapsed || (
-      targetSide === this.dragStartSide && (
-        (targetSide === 2 && this.dragX < -14) ||
-        (targetSide === 0 && this.dragX > this.containerW - w + 14)
-      )
-    );
-    let newCenterFromBottom = this.containerH - this.bottomSafeHeight - (this.dragY + h / 2);
-    this.hasPannedCapsule = false;
-    this.getUIContext().animateTo({ duration: 350, curve: curves.springMotion() }, () => {
-      this.isDraggingCapsule = false;
-      this.willCollapseOnDrop = false;
-      this.capsuleSide = targetSide;
-      this.isCapsuleCollapsed = shouldCollapse;
-      this.capsuleCenterFromBottom = newCenterFromBottom;
-    });
-    this.cacheManager?.setDetailGripCapsuleCollapsed(shouldCollapse);
-    this.cacheManager?.setDetailGripCapsuleCenterY(newCenterFromBottom);
-  }
-
-  private expandCapsule(): void {
-    if (this.isDraggingCapsule) return;
-    this.getUIContext().animateTo({ duration: 320, curve: curves.springMotion() }, () => {
-      this.isCapsuleCollapsed = false;
-    });
-    this.cacheManager?.setDetailGripCapsuleCollapsed(false);
-  }
-
   @Builder
   statItem(symbol: Resource, text: string, hasRightMargin: boolean = true) {
     Row({ space: 4 }) {
@@ -746,146 +604,6 @@ struct AlbumDetailPage {
     }
     .alignItems(VerticalAlign.Center)
     .margin({ right: hasRightMargin ? 16 : 0 })
-  }
-
-  /**
-   * 智感握姿侧边胶囊：支持长按拖拽移动、松手左右自动吸附、拖至边缘收起为 24×64vp 贴边半隐把手。
-   * 握姿变化时展开态与收起态均自动换边；手动拖拽换边为临时落位，折叠态与纵向位置静默持久化。
-   */
-  @Builder
-  gripCapsule() {
-    Column() {
-      if (this.isCapsuleCollapsed) {
-        Stack() {
-          // 方案 B · 贴边半隐把手内嵌主题色竖向指示条
-          Column()
-            .width(3.5)
-            .height(24)
-            .borderRadius(2)
-            .backgroundColor($r('app.color.brand'))
-        }
-        .width(this.capsuleCollapsedW)
-        .height(this.capsuleCollapsedH)
-        .borderRadius(this.capsuleSide === 2
-          ? { topLeft: 0, bottomLeft: 0, topRight: 14, bottomRight: 14 }
-          : { topLeft: 14, bottomLeft: 14, topRight: 0, bottomRight: 0 })
-        .backgroundBlurStyle(BlurStyle.Thin)
-        .backgroundColor($r('app.color.overlay_bg'))
-        .linearGradient({
-          angle: 180,
-          colors: [['#1FFFFFFF', 0], ['#00FFFFFF', 0.4]]
-        })
-        .border(this.capsuleSide === 2
-          ? { width: { left: 0, top: 0.5, right: 0.5, bottom: 0.5 }, color: $r('sys.color.comp_divider') }
-          : { width: { left: 0.5, top: 0.5, right: 0, bottom: 0.5 }, color: $r('sys.color.comp_divider') })
-        .shadow({
-          radius: 10,
-          color: $r('app.color.scrim'),
-          offsetX: 0,
-          offsetY: 2
-        })
-        .responseRegion(this.capsuleSide === 2
-          ? { x: 0, y: -4, width: 40, height: this.capsuleCollapsedH + 8 }
-          : { x: -16, y: -4, width: 40, height: this.capsuleCollapsedH + 8 })
-        .onClick(() => this.expandCapsule())
-      } else {
-        Column({ space: 4 }) {
-          Row() {
-            SymbolGlyph(this.isFavorited ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-              .fontSize(22)
-              .fontColor([this.isFavorited ? $r('app.color.brand') : $r('app.color.text_primary')])
-          }
-          .width(56)
-          .height(48)
-          .justifyContent(FlexAlign.Center)
-          .opacity(this.favLoading ? 0.5 : 1)
-          .onClick(() => this.onToggleFavorite())
-
-          Divider()
-            .strokeWidth(0.5)
-            .width(28)
-            .color($r('sys.color.comp_divider'))
-
-          Row() {
-            SymbolGlyph($r('sys.symbol.download'))
-              .fontSize(22)
-              .fontColor([$r('app.color.text_primary')])
-          }
-          .width(56)
-          .height(48)
-          .justifyContent(FlexAlign.Center)
-          .onClick(() => this.onDownload())
-
-          Divider()
-            .strokeWidth(0.5)
-            .width(28)
-            .color($r('sys.color.comp_divider'))
-
-          Row() {
-            SymbolGlyph($r('sys.symbol.book_badge_play'))
-              .fontSize(22)
-              .fontColor([$r('app.color.brand')])
-          }
-          .width(56)
-          .height(48)
-          .justifyContent(FlexAlign.Center)
-          .onClick(() => this.readCurrentChapter())
-        }
-        .alignItems(HorizontalAlign.Center)
-        .padding({ top: 4, bottom: 4 })
-        .width(this.capsuleExpandedW)
-        .borderRadius(30)
-        .backgroundBlurStyle(BlurStyle.Thin)
-        .backgroundColor($r('app.color.overlay_bg'))
-        // 「光在胶囊内」：顶缘 12% 白光泽渐隐，深色下提供内部层次、浅色下近隐形；
-        // 与发丝描边同为静态属性，换边移动时不会重建闪烁（参考项目真机结论）
-        .linearGradient({
-          angle: 180,
-          colors: [['#1FFFFFFF', 0], ['#00FFFFFF', 0.4]]
-        })
-        .border(HAIRLINE_BORDER)
-        // 吸收胶囊缝隙（分隔线/内边距）点击，防止穿透到下层误触
-        .onClick(() => {
-        })
-      }
-    }
-    .position({
-      x: this.getCapsuleCurrentX(),
-      y: this.getCapsuleCurrentY()
-    })
-    .scale(this.willCollapseOnDrop
-      ? { x: 0.86, y: 0.86 }
-      : (this.isDraggingCapsule ? { x: 1.05, y: 1.05 } : { x: 1, y: 1 }))
-    .opacity(this.willCollapseOnDrop ? 0.72 : 1)
-    .priorityGesture(
-      GestureGroup(
-        GestureMode.Sequence,
-        LongPressGesture({ repeat: false, duration: 280 })
-          .onAction(() => {
-            this.beginCapsuleDrag();
-          })
-          .onActionEnd(() => {
-            if (!this.hasPannedCapsule) {
-              this.finishCapsuleDrag();
-            }
-          }),
-        PanGesture({ distance: 1 })
-          .onActionStart(() => {
-            this.hasPannedCapsule = true;
-          })
-          .onActionUpdate((event: GestureEvent) => {
-            this.updateCapsuleDrag(event.offsetX, event.offsetY);
-          })
-          .onActionEnd(() => {
-            this.finishCapsuleDrag();
-          })
-          .onActionCancel(() => {
-            this.finishCapsuleDrag();
-          })
-      ).onCancel(() => {
-        this.finishCapsuleDrag();
-      })
-    )
   }
 
   build() {
@@ -1365,23 +1083,38 @@ struct AlbumDetailPage {
       .backdropBlur(20)
       .zIndex(10)
 
-      // ── 智感握姿侧边胶囊：全屏 Stack 承载落位，支持长按拖拽、左右吸附、边缘收起与握姿自动换边 ──
+      // ── 智感握姿侧边胶囊：复用通用 SmartSideBar（收藏 / 下载 / 阅读） ──
       if (this.album && this.showGripCapsule) {
-        Stack() {
-          if (this.containerW > 0 && this.containerH > 0) {
-            this.gripCapsule()
-          }
-        }
-        .width('100%')
-        .height('100%')
-        .alignContent(Alignment.TopStart)
-        .onAreaChange((_oldVal: Area, newVal: Area) => {
-          this.containerW = Number(newVal.width);
-          this.containerH = Number(newVal.height);
+        SmartSideBar({
+          items: [
+            {
+              icon: this.isFavorited ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'),
+              iconColor: this.isFavorited ? $r('app.color.brand') : $r('app.color.text_primary'),
+              opacity: this.favLoading ? 0.5 : 1,
+              stateKey: this.isFavorited ? 'fav_on' : 'fav_off'
+            } as SideBarItemData,
+            {
+              icon: $r('sys.symbol.download')
+            } as SideBarItemData,
+            {
+              icon: $r('sys.symbol.book_badge_play'),
+              iconColor: $r('app.color.brand')
+            } as SideBarItemData
+          ],
+          onItemClick: (index: number) => {
+            if (index === 0) {
+              this.onToggleFavorite();
+            } else if (index === 1) {
+              this.onDownload();
+            } else if (index === 2) {
+              this.readCurrentChapter();
+            }
+          },
+          defaultDock: 1,
+          defaultOffsetFromBottom: 317,
+          storageKey: 'detailSideBar'
         })
-        // 包装层 Transparent 不拦截空白区点击，滚动/卡片交互不受影响
-        .hitTestBehavior(HitTestMode.Transparent)
-        .zIndex(5)
+          .zIndex(5)
       }
     }
     .width('100%')

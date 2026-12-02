@@ -38,6 +38,12 @@ export interface SideBarItemData {
   icon?: Resource;
   /** 可选横向停靠（底边）时替换的图标，如 chevron_up -> chevron_left */
   horizontalIcon?: Resource;
+  /** 可选单格图标颜色，覆盖全局 itemIconColor（如收藏红心、主题色阅读按钮） */
+  iconColor?: ResourceColor;
+  /** 可选单格透明度（如请求加载中 0.5） */
+  opacity?: number;
+  /** 可选状态标识，用于动态切换图标/颜色时触发精准刷新 */
+  stateKey?: string;
   /** 不传视为可用 */
   enabled?: boolean;
   /** 是否以浅色圆底高亮为主操作（如「筛选」） */
@@ -65,6 +71,10 @@ export struct SmartSideBar {
   highlightIconColor: ResourceColor = $r('app.color.brand');
   /** 首次进入时的停靠边：0 左、1 右、2 底 */
   defaultDock: number = DOCK_RIGHT;
+  /** 左/右停靠时首次默认中心距底部安全区的高度（vp） */
+  defaultOffsetFromBottom: number = 160;
+  /** 是否允许停靠到底部（阅读页已有底部工具栏，可设为 false 仅允许左右停靠） */
+  allowBottomDock: boolean = true;
   /** 位置持久化 key 前缀，多个胶囊需要各自不同 */
   storageKey: string = 'smartSideBar';
 
@@ -159,7 +169,7 @@ export struct SmartSideBar {
       return Math.max(0, this.containerH - this.bottomSafeHeight - EDGE_GAP - h);
     }
     // 左 / 右停靠：默认落位在屏幕偏下、便于单手触及的位置
-    let defaultCenterY = this.containerH - this.bottomSafeHeight - 160;
+    let defaultCenterY = this.containerH - this.bottomSafeHeight - this.defaultOffsetFromBottom;
     let centerY = this.dockOffset !== UNSAVED_OFFSET ? this.dockOffset : defaultCenterY;
     return this.clampY(centerY - h / 2, h);
   }
@@ -178,6 +188,9 @@ export struct SmartSideBar {
     }
     let hasSaved = this.savedOffset !== UNSAVED_OFFSET;
     let initDock = hasSaved ? this.savedDock : this.defaultDock;
+    if (!this.allowBottomDock && initDock === DOCK_BOTTOM) {
+      initDock = this.defaultDock === DOCK_BOTTOM ? DOCK_RIGHT : this.defaultDock;
+    }
     if (!hasSaved && this.defaultDock !== DOCK_BOTTOM) {
       initDock = this.gripBtnPos === 2 ? DOCK_LEFT : this.defaultDock;
     }
@@ -188,7 +201,7 @@ export struct SmartSideBar {
     } else {
       this.dockOffset = initDock === DOCK_BOTTOM
         ? this.containerW / 2
-        : this.containerH - this.bottomSafeHeight - 160;
+        : this.containerH - this.bottomSafeHeight - this.defaultOffsetFromBottom;
     }
     this.ready = true;
     if (!hasSaved) {
@@ -246,9 +259,13 @@ export struct SmartSideBar {
     let nextX = this.dragStartX + offsetX;
     let nextY = this.dragStartY + offsetY;
     this.dragX = Math.max(-COLLAPSE_OVERSHOOT, Math.min(this.containerW - w + COLLAPSE_OVERSHOOT, nextX));
-    let topLimit = this.topSafeHeight + 56;
-    let maxDragY = this.containerH - h + COLLAPSE_OVERSHOOT;
-    this.dragY = Math.max(topLimit, Math.min(maxDragY, nextY));
+    if (this.allowBottomDock) {
+      let topLimit = this.topSafeHeight + 56;
+      let maxDragY = this.containerH - h + COLLAPSE_OVERSHOOT;
+      this.dragY = Math.max(topLimit, Math.min(maxDragY, nextY));
+    } else {
+      this.dragY = this.clampY(nextY, h);
+    }
     // 两段式收起：仅往当前已停靠边外侧拖动越过阈值才进入收起预览；跨边拖动只旋转吸附不收起
     this.willCollapseOnDrop = !this.isCollapsed &&
       this.isPastCollapseEdge(this.dragStartDock, this.dragX, this.dragY, w, h);
@@ -279,7 +296,7 @@ export struct SmartSideBar {
       minDist = dLeft;
       targetDock = DOCK_LEFT;
     }
-    if (dBottom < minDist) {
+    if (this.allowBottomDock && dBottom < minDist) {
       targetDock = DOCK_BOTTOM;
     }
 
@@ -382,6 +399,8 @@ export struct SmartSideBar {
         subLabel: item.subLabel !== undefined ? item.subLabel : '',
         icon: item.icon !== undefined ? item.icon : null,
         horizontalIcon: item.horizontalIcon !== undefined ? item.horizontalIcon : null,
+        customIconColor: item.iconColor !== undefined ? item.iconColor : null,
+        itemOpacity: item.opacity !== undefined ? item.opacity : 1,
         isEnabled: this.itemEnabled(item),
         isHighlight: item.highlight === true,
         isHorizontal: this.dock === DOCK_BOTTOM,
@@ -395,7 +414,7 @@ export struct SmartSideBar {
         }
       })
     }, (item: SideBarItemData, index: number) =>
-      `${index}_${item.label ?? ''}_${item.subLabel ?? ''}_${item.enabled ?? true}_${item.highlight ?? false}`)
+      `${index}_${item.label ?? ''}_${item.subLabel ?? ''}_${item.enabled ?? true}_${item.highlight ?? false}_${item.stateKey ?? ''}_${item.opacity ?? 1}`)
   }
 
   @Builder
@@ -542,6 +561,8 @@ export struct SideBarItem {
   @Prop subLabel: string = '';
   icon: Resource | null = null;
   horizontalIcon: Resource | null = null;
+  customIconColor: ResourceColor | null = null;
+  @Prop itemOpacity: number = 1;
   @Prop isEnabled: boolean = true;
   @Prop isHighlight: boolean = false;
   @Prop isHorizontal: boolean = false;
@@ -560,6 +581,13 @@ export struct SideBarItem {
     return this.icon;
   }
 
+  private resolveIconColor(fallback: ResourceColor): ResourceColor {
+    if (!this.isEnabled) {
+      return this.disabledColor;
+    }
+    return this.customIconColor !== null ? this.customIconColor : fallback;
+  }
+
   build() {
     if (this.isHighlight && this.resolveIcon() !== null) {
       // 主操作：浅色圆底 + 主题色图标
@@ -567,28 +595,30 @@ export struct SideBarItem {
         SymbolGlyph(this.resolveIcon()!)
           .fontSize(20)
           .fontWeight(FontWeight.Medium)
-          .fontColor([this.isEnabled ? this.highlightIconColor : this.disabledColor])
+          .fontColor([this.resolveIconColor(this.highlightIconColor)])
       }
       .width(40)
       .height(40)
       .borderRadius(20)
       .backgroundColor(this.highlightBgColor)
+      .opacity(this.itemOpacity)
       .onClick(() => {
         if (this.isEnabled) {
           this.onItemClick();
         }
       })
     } else if (this.resolveIcon() !== null && this.label.length === 0) {
-      // 纯图标格（如上一页 / 下一页箭头）
+      // 纯图标格（如上一页 / 下一页箭头、收藏 / 下载 / 阅读）
       Stack() {
         SymbolGlyph(this.resolveIcon()!)
           .fontSize(20)
           .fontWeight(FontWeight.Medium)
-          .fontColor([this.isEnabled ? this.iconColor : this.disabledColor])
+          .fontColor([this.resolveIconColor(this.iconColor)])
       }
       .width(this.isHorizontal ? 38 : 44)
       .height(this.isHorizontal ? 44 : 38)
       .borderRadius(18)
+      .opacity(this.itemOpacity)
       .onClick(() => {
         if (this.isEnabled) {
           this.onItemClick();
@@ -600,7 +630,7 @@ export struct SideBarItem {
         if (this.resolveIcon() !== null) {
           SymbolGlyph(this.resolveIcon()!)
             .fontSize(20)
-            .fontColor([this.isEnabled ? this.iconColor : this.disabledColor])
+            .fontColor([this.resolveIconColor(this.iconColor)])
         }
         if (this.label.length > 0) {
           Text(this.label)
