@@ -1,27 +1,15 @@
 /**
- * 通用侧边胶囊：可自由拖动，松手自动吸附最近屏幕边（左 / 右 / 底）。
+ * 通用侧边悬浮胶囊（方案 A 瘦身纯图标胶囊 + 方案 B 贴边半隐把手）。
  *
- * 排列完全由组件内部处理：
- * - 左 / 右停靠：竖排，格子之间横线分隔；
- * - 底部停靠：横排，格子之间竖线分隔；
- * - 使用方只提供每格数据（文案 / 图标 / 禁用态）与点击回调，不关心方向。
- *
- * 位置与停靠边写入 PersistentStorage，重新进入 / 重启后恢复。
- *
- * 用法（父页面）：
- *   SmartSideBar({
- *     items: [
- *       { label: '上一页', enabled: true },
- *       { label: '设置', icon: $r('sys.symbol.gearshape') },
- *       { label: '下一页', enabled: false }
- *     ],
- *     onItemClick: (index: number) => { ... },
- *     defaultDock: 1,
- *     storageKey: 'searchSideBar'
- *   })
+ * 交互逻辑与详情页智感握姿胶囊完全统一：
+ * - 长按 280ms 后自由拖拽移动，拖拽时轻微放大（1.05x）；
+ * - 松手按最近边自动吸附（左 / 右 / 底），位置与折叠态持久化；
+ * - 展开态拖过屏幕边缘阈值（14vp）进入收起预览（0.86x + 0.72 透明度），松手贴边收起为 24×64vp 半隐把手；
+ * - 收起态轻点把手平滑展开，长按拖拽可上下微调或换边并保持收起；
+ * - 智感握姿变化时，左右停靠的展开态与收起态均自动换边（收起态不自动展开）；底部停靠保持不动。
  */
 
-import { curves, display } from '@kit.ArkUI';
+import { curves } from '@kit.ArkUI';
 import { HAIRLINE_BORDER } from './UiEffects';
 
 /** 停靠边：0 左，1 右，2 底 */
@@ -29,23 +17,31 @@ const DOCK_LEFT: number = 0;
 const DOCK_RIGHT: number = 1;
 const DOCK_BOTTOM: number = 2;
 
-const SNAP_DURATION_MS: number = 320;
-/** 吸附弹簧：响应时间（越小越快） */
-const SNAP_RESPONSE: number = 0.5;
-/** 吸附弹簧：阻尼比（越小回弹越明显，默认 0.825） */
-const SNAP_DAMPING: number = 0.6;
 const EDGE_GAP: number = 12;
+const COLLAPSE_OVERSHOOT: number = 36;
+const COLLAPSE_THRESHOLD: number = 14;
 const UNSAVED_OFFSET: number = -99999;
+
+/** 展开态胶囊宽度（底停靠时为高度）：兼顾瘦身观感与拇指舒适触控 */
+const EXPANDED_BREADTH: number = 52;
+/** 收起态贴边半隐把手尺寸：窄边 24vp，长边 64vp */
+const COLLAPSED_THICKNESS: number = 24;
+const COLLAPSED_LENGTH: number = 64;
 
 /** 胶囊里一格的数据 */
 export interface SideBarItemData {
-  label: string;
-  /** 可选副标题，显示在文案下方（如"共 8502 部"） */
+  /** 可选文案（纯图标格可不传或传空串） */
+  label?: string;
+  /** 可选副标题 */
   subLabel?: string;
-  /** 可选系统图标；不传则只显示文字 */
+  /** 可选系统图标 */
   icon?: Resource;
+  /** 可选横向停靠（底边）时替换的图标，如 chevron_up -> chevron_left */
+  horizontalIcon?: Resource;
   /** 不传视为可用 */
   enabled?: boolean;
+  /** 是否以浅色圆底高亮为主操作（如「筛选」） */
+  highlight?: boolean;
 }
 
 @Component
@@ -55,95 +51,144 @@ export struct SmartSideBar {
   /** 点击第 index 格 */
   onItemClick: (index: number) => void = () => {
   };
-  /** 每格宽高（vp）；autoWidth / autoHeight 为 true 时由内容撑开，数值仅作下限 */
-  itemWidth: number = 56;
-  itemHeight: number = 46;
-  autoWidth: boolean = false;
-  autoHeight: boolean = false;
   /** 胶囊背景色 */
   capsuleColor: ResourceColor = $r('app.color.overlay_bg');
   /** 胶囊圆角 */
-  capsuleRadius: number = 30;
+  capsuleRadius: number = 26;
   /** 胶囊描边 */
   capsuleBorder: BorderOptions = HAIRLINE_BORDER;
-  /** 文字 / 图标 / 禁用态颜色 */
+  /** 文字 / 图标 / 禁用态 / 高亮态颜色 */
   itemLabelColor: ResourceColor = $r('app.color.text_secondary');
   itemIconColor: ResourceColor = $r('app.color.text_primary');
   itemDisabledColor: ResourceColor = $r('app.color.text_disabled');
+  highlightBgColor: ResourceColor = $r('app.color.brand_bg');
+  highlightIconColor: ResourceColor = $r('app.color.brand');
   /** 首次进入时的停靠边：0 左、1 右、2 底 */
   defaultDock: number = DOCK_RIGHT;
   /** 位置持久化 key 前缀，多个胶囊需要各自不同 */
   storageKey: string = 'smartSideBar';
+
   /** 智感握姿落位（Index 全局策略层写入）：2=左手，0=右手/未握持 */
   @StorageProp('gripBtnPos') @Watch('onGripChanged') gripBtnPos: number = 0;
+  @StorageProp('topSafeHeight') topSafeHeight: number = 0;
+  @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 0;
 
   /** 当前停靠边 */
   @State private dock: number = DOCK_RIGHT;
-  /** 胶囊中心坐标（vp） */
-  @State private centerX: number = 0;
-  @State private centerY: number = 0;
-  /** 内容实际尺寸 */
-  @State private layoutWidth: number = 60;
-  @State private layoutHeight: number = 180;
+  /** 是否处于贴边半隐把手收起态 */
+  @State private isCollapsed: boolean = false;
+  /** 全屏承载层尺寸 */
+  @State private containerW: number = 0;
+  @State private containerH: number = 0;
+  /** 展开态胶囊实测尺寸（用于精确定位与边界约束） */
+  @State private expandedW: number = EXPANDED_BREADTH;
+  @State private expandedH: number = 172;
+  /** 沿停靠边方向记录的中心偏移：左/右停靠记 centerY，底停靠记 centerX */
+  @State private dockOffset: number = UNSAVED_OFFSET;
   /** 位置是否已初始化 */
   @State private ready: boolean = false;
 
+  /** 长按拖拽状态（与详情页握姿胶囊一致） */
+  @State private isDragging: boolean = false;
+  @State private willCollapseOnDrop: boolean = false;
+  @State private dragX: number = 0;
+  @State private dragY: number = 0;
   private dragStartX: number = 0;
   private dragStartY: number = 0;
-  private fingerStartX: number = 0;
-  private fingerStartY: number = 0;
+  private hasPanned: boolean = false;
+
   private savedDock: number = DOCK_RIGHT;
   private savedOffset: number = UNSAVED_OFFSET;
-  private screenWidth: number =
-    display.getDefaultDisplaySync().width / display.getDefaultDisplaySync().densityPixels;
-  private screenHeight: number =
-    display.getDefaultDisplaySync().height / display.getDefaultDisplaySync().densityPixels;
+  private savedCollapsed: boolean = false;
 
   aboutToAppear(): void {
     PersistentStorage.persistProp(`${this.storageKey}Dock`, this.defaultDock);
     PersistentStorage.persistProp(`${this.storageKey}Offset`, UNSAVED_OFFSET);
+    PersistentStorage.persistProp(`${this.storageKey}Collapsed`, false);
     this.savedDock = AppStorage.get<number>(`${this.storageKey}Dock`) ?? this.defaultDock;
     this.savedOffset = AppStorage.get<number>(`${this.storageKey}Offset`) ?? UNSAVED_OFFSET;
+    this.savedCollapsed = AppStorage.get<boolean>(`${this.storageKey}Collapsed`) ?? false;
   }
 
-  /** 旋转后的视觉宽高：底部停靠时与布局宽高互换 */
-  private visualWidth(): number {
-    return this.dock === DOCK_BOTTOM ? this.layoutHeight : this.layoutWidth;
+  private getCurrentWidth(): number {
+    if (this.isCollapsed) {
+      return this.dock === DOCK_BOTTOM ? COLLAPSED_LENGTH : COLLAPSED_THICKNESS;
+    }
+    return this.expandedW;
   }
 
-  private visualHeight(): number {
-    return this.dock === DOCK_BOTTOM ? this.layoutWidth : this.layoutHeight;
+  private getCurrentHeight(): number {
+    if (this.isCollapsed) {
+      return this.dock === DOCK_BOTTOM ? COLLAPSED_THICKNESS : COLLAPSED_LENGTH;
+    }
+    return this.expandedH;
   }
 
-  /** 测量到尺寸后，按保存值或默认右下落位 */
+  private clampY(rawY: number, height: number): number {
+    let topLimit = this.topSafeHeight + 56;
+    let bottomLimit = this.bottomSafeHeight + 24;
+    let maxY = Math.max(topLimit, this.containerH - bottomLimit - height);
+    return Math.max(topLimit, Math.min(maxY, rawY));
+  }
+
+  private clampX(rawX: number, width: number): number {
+    let maxX = Math.max(EDGE_GAP, this.containerW - EDGE_GAP - width);
+    return Math.max(EDGE_GAP, Math.min(maxX, rawX));
+  }
+
+  private getDockX(): number {
+    let w = this.getCurrentWidth();
+    if (this.dock === DOCK_LEFT) {
+      return this.isCollapsed ? 0 : EDGE_GAP;
+    }
+    if (this.dock === DOCK_RIGHT) {
+      return this.isCollapsed ? Math.max(0, this.containerW - w) : Math.max(0, this.containerW - w - EDGE_GAP);
+    }
+    // 底部停靠
+    let centerX = this.dockOffset !== UNSAVED_OFFSET ? this.dockOffset : this.containerW / 2;
+    return this.clampX(centerX - w / 2, w);
+  }
+
+  private getDockY(): number {
+    let h = this.getCurrentHeight();
+    if (this.dock === DOCK_BOTTOM) {
+      if (this.isCollapsed) {
+        return Math.max(0, this.containerH - h);
+      }
+      return Math.max(0, this.containerH - this.bottomSafeHeight - EDGE_GAP - h);
+    }
+    // 左 / 右停靠：默认落位在屏幕偏下、便于单手触及的位置
+    let defaultCenterY = this.containerH - this.bottomSafeHeight - 160;
+    let centerY = this.dockOffset !== UNSAVED_OFFSET ? this.dockOffset : defaultCenterY;
+    return this.clampY(centerY - h / 2, h);
+  }
+
+  private getCurrentX(): number {
+    return this.isDragging ? this.dragX : this.getDockX();
+  }
+
+  private getCurrentY(): number {
+    return this.isDragging ? this.dragY : this.getDockY();
+  }
+
   private initPosition(): void {
-    if (this.ready || this.layoutWidth <= 0 || this.layoutHeight <= 0) {
+    if (this.ready || this.containerW <= 0 || this.containerH <= 0) {
       return;
     }
     let hasSaved = this.savedOffset !== UNSAVED_OFFSET;
-    // 没有保存位置时按握姿决定初次落位：左手停左，右手/未握持停默认边
     let initDock = hasSaved ? this.savedDock : this.defaultDock;
     if (!hasSaved && this.defaultDock !== DOCK_BOTTOM) {
       initDock = this.gripBtnPos === 2 ? DOCK_LEFT : this.defaultDock;
     }
     this.dock = initDock;
-    let w = this.visualWidth();
-    let h = this.visualHeight();
-    let x = this.screenWidth - EDGE_GAP - w / 2;
-    let y = this.screenHeight - EDGE_GAP - h / 2;
-    if (this.dock === DOCK_LEFT) {
-      x = EDGE_GAP + w / 2;
-      y = hasSaved ? this.savedOffset : y;
-    } else if (this.dock === DOCK_RIGHT) {
-      x = this.screenWidth - EDGE_GAP - w / 2;
-      y = hasSaved ? this.savedOffset : y;
+    this.isCollapsed = this.savedCollapsed;
+    if (hasSaved) {
+      this.dockOffset = this.savedOffset;
     } else {
-      x = hasSaved ? this.savedOffset : this.screenWidth / 2;
-      y = this.screenHeight - EDGE_GAP - h / 2;
-      x = Math.max(w / 2 + EDGE_GAP, Math.min(this.screenWidth - w / 2 - EDGE_GAP, x));
+      this.dockOffset = initDock === DOCK_BOTTOM
+        ? this.containerW / 2
+        : this.containerH - this.bottomSafeHeight - 160;
     }
-    this.centerX = x;
-    this.centerY = y;
     this.ready = true;
     if (!hasSaved) {
       this.persist();
@@ -152,121 +197,206 @@ export struct SmartSideBar {
 
   private persist(): void {
     AppStorage.setOrCreate(`${this.storageKey}Dock`, this.dock);
-    AppStorage.setOrCreate(`${this.storageKey}Offset`,
-      this.dock === DOCK_BOTTOM ? this.centerX : this.centerY);
+    AppStorage.setOrCreate(`${this.storageKey}Offset`, this.dockOffset);
+    AppStorage.setOrCreate(`${this.storageKey}Collapsed`, this.isCollapsed);
   }
 
-  /** 松手：吸附到最近的一条边 */
-  private snapToNearest(): void {
-    let dLeft = this.centerX;
-    let dRight = this.screenWidth - this.centerX;
-    let dBottom = this.screenHeight - this.centerY;
-    let dock = DOCK_RIGHT;
-    let min = dRight;
-    if (dLeft < min) {
-      min = dLeft;
-      dock = DOCK_LEFT;
-    }
-    if (dBottom < min) {
-      dock = DOCK_BOTTOM;
-    }
-    this.snapToDock(dock);
-  }
-
-  /** 吸附到指定边：拖动松手与握姿换边共用 */
-  private snapToDock(dock: number): void {
-    let w = dock === DOCK_BOTTOM ? this.layoutHeight : this.layoutWidth;
-    let h = dock === DOCK_BOTTOM ? this.layoutWidth : this.layoutHeight;
-    let x = this.centerX;
-    let y = this.centerY;
-    if (dock === DOCK_LEFT) {
-      x = EDGE_GAP + w / 2;
-      y = Math.max(h / 2 + EDGE_GAP, Math.min(this.screenHeight - h / 2 - EDGE_GAP, y));
-    } else if (dock === DOCK_RIGHT) {
-      x = this.screenWidth - EDGE_GAP - w / 2;
-      y = Math.max(h / 2 + EDGE_GAP, Math.min(this.screenHeight - h / 2 - EDGE_GAP, y));
-    } else {
-      y = this.screenHeight - EDGE_GAP - h / 2;
-      x = Math.max(w / 2 + EDGE_GAP, Math.min(this.screenWidth - w / 2 - EDGE_GAP, x));
-    }
-
-    // 吸附回弹：response 越小越快，dampingFraction 越小弹得越明显
-    this.getUIContext().animateTo({
-      duration: SNAP_DURATION_MS,
-      curve: curves.springMotion(SNAP_RESPONSE, SNAP_DAMPING)
-    }, () => {
-      this.dock = dock;
-      this.centerX = x;
-      this.centerY = y;
-    });
-    this.persist();
-  }
-
-  /** 智感握姿：左手停左，右手/未握持停右；用户拖到底部时保持不动 */
+  /** 智感握姿：左手停左，右手/未握持停右；展开态与收起态均自动换边，收起态不自动展开；底停靠保持不动 */
   private onGripChanged(): void {
-    if (!this.ready || this.dock === DOCK_BOTTOM) {
+    if (!this.ready || this.isDragging || this.dock === DOCK_BOTTOM) {
       return;
     }
     let target = this.gripBtnPos === 2 ? DOCK_LEFT : DOCK_RIGHT;
     if (target === this.dock) {
       return;
     }
-    this.snapToDock(target);
+    this.getUIContext().animateTo({ duration: 350, curve: curves.springMotion() }, () => {
+      this.dock = target;
+    });
+    this.persist();
   }
 
-  /** 拖动中：按窗口坐标位移移动，限制在屏幕内 */
-  private onDragUpdate(screenDx: number, screenDy: number): void {
-    let w = this.visualWidth();
-    let h = this.visualHeight();
-    this.centerX = Math.max(w / 2, Math.min(this.screenWidth - w / 2, this.dragStartX + screenDx));
-    this.centerY = Math.max(h / 2, Math.min(this.screenHeight - h / 2, this.dragStartY + screenDy));
+  private beginDrag(): void {
+    this.dragStartX = this.getDockX();
+    this.dragStartY = this.getDockY();
+    this.dragX = this.dragStartX;
+    this.dragY = this.dragStartY;
+    this.hasPanned = false;
+    this.willCollapseOnDrop = false;
+    this.getUIContext().animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
+      this.isDragging = true;
+    });
+  }
+
+  private updateDrag(offsetX: number, offsetY: number): void {
+    let w = this.getCurrentWidth();
+    let h = this.getCurrentHeight();
+    let nextX = this.dragStartX + offsetX;
+    let nextY = this.dragStartY + offsetY;
+    this.dragX = Math.max(-COLLAPSE_OVERSHOOT, Math.min(this.containerW - w + COLLAPSE_OVERSHOOT, nextX));
+    let topLimit = this.topSafeHeight + 56;
+    let maxDragY = this.containerH - h + COLLAPSE_OVERSHOOT;
+    this.dragY = Math.max(topLimit, Math.min(maxDragY, nextY));
+    this.willCollapseOnDrop = !this.isCollapsed && (
+      this.dragX < -COLLAPSE_THRESHOLD ||
+      this.dragX > this.containerW - w + COLLAPSE_THRESHOLD ||
+      this.dragY > this.containerH - h + COLLAPSE_THRESHOLD
+    );
+  }
+
+  private finishDrag(): void {
+    if (!this.isDragging) {
+      return;
+    }
+    if (!this.hasPanned) {
+      this.getUIContext().animateTo({ duration: 180, curve: curves.springMotion() }, () => {
+        this.isDragging = false;
+        this.willCollapseOnDrop = false;
+      });
+      return;
+    }
+    let w = this.getCurrentWidth();
+    let h = this.getCurrentHeight();
+    let centerX = this.dragX + w / 2;
+    let centerY = this.dragY + h / 2;
+
+    let dLeft = centerX;
+    let dRight = this.containerW - centerX;
+    let dBottom = this.containerH - centerY;
+    let targetDock = DOCK_RIGHT;
+    let minDist = dRight;
+    if (dLeft < minDist) {
+      minDist = dLeft;
+      targetDock = DOCK_LEFT;
+    }
+    if (dBottom < minDist) {
+      targetDock = DOCK_BOTTOM;
+    }
+
+    let shouldCollapse = this.isCollapsed ||
+      (targetDock === DOCK_LEFT && this.dragX < -COLLAPSE_THRESHOLD) ||
+      (targetDock === DOCK_RIGHT && this.dragX > this.containerW - w + COLLAPSE_THRESHOLD) ||
+      (targetDock === DOCK_BOTTOM && this.dragY > this.containerH - h + COLLAPSE_THRESHOLD);
+
+    let nextOffset = targetDock === DOCK_BOTTOM ? centerX : centerY;
+    this.hasPanned = false;
+    this.getUIContext().animateTo({ duration: 350, curve: curves.springMotion() }, () => {
+      this.isDragging = false;
+      this.willCollapseOnDrop = false;
+      this.dock = targetDock;
+      this.isCollapsed = shouldCollapse;
+      this.dockOffset = nextOffset;
+    });
+    this.persist();
+  }
+
+  private expand(): void {
+    if (this.isDragging) {
+      return;
+    }
+    this.getUIContext().animateTo({ duration: 320, curve: curves.springMotion() }, () => {
+      this.isCollapsed = false;
+    });
+    this.persist();
+  }
+
+  private getCollapsedBorderRadius(): BorderRadiuses {
+    if (this.dock === DOCK_LEFT) {
+      return { topLeft: 0, bottomLeft: 0, topRight: 14, bottomRight: 14 };
+    }
+    if (this.dock === DOCK_BOTTOM) {
+      return { topLeft: 14, topRight: 14, bottomLeft: 0, bottomRight: 0 };
+    }
+    return { topLeft: 14, bottomLeft: 14, topRight: 0, bottomRight: 0 };
+  }
+
+  private getCollapsedBorder(): BorderOptions {
+    if (this.dock === DOCK_LEFT) {
+      return { width: { left: 0, top: 0.5, right: 0.5, bottom: 0.5 }, color: $r('sys.color.comp_divider') };
+    }
+    if (this.dock === DOCK_BOTTOM) {
+      return { width: { left: 0.5, top: 0.5, right: 0.5, bottom: 0 }, color: $r('sys.color.comp_divider') };
+    }
+    return { width: { left: 0.5, top: 0.5, right: 0, bottom: 0.5 }, color: $r('sys.color.comp_divider') };
+  }
+
+  private getCollapsedResponseRegion(): Rectangle {
+    if (this.dock === DOCK_LEFT) {
+      return { x: 0, y: -4, width: 40, height: COLLAPSED_LENGTH + 8 };
+    }
+    if (this.dock === DOCK_BOTTOM) {
+      return { x: -4, y: -16, width: COLLAPSED_LENGTH + 8, height: 40 };
+    }
+    return { x: -16, y: -4, width: 40, height: COLLAPSED_LENGTH + 8 };
   }
 
   private itemEnabled(item: SideBarItemData): boolean {
     return item.enabled !== false;
   }
 
-  build() {
+  @Builder
+  collapsedHandle() {
     Stack() {
-      // 固定竖排布局：底部时整体旋转 90° 排成横排；
-      // 每格再反向旋回，文字保持正向；分割线不反向，随背景变成竖线
-      Column({ space: 4 }) {
-        ForEach(this.items, (item: SideBarItemData, index: number) => {
-          if (index > 0) {
-            Divider()
-              .strokeWidth(0.5)
-              .width(28)
-              .color($r('sys.color.comp_divider'))
-              .transition(TransitionEffect.OPACITY.animation({ duration: 200 }))
-          }
-          SideBarItem({
-            label: item.label,
-            subLabel: item.subLabel !== undefined ? item.subLabel : '',
-            icon: item.icon !== undefined ? item.icon : null,
-            isEnabled: this.itemEnabled(item),
-            itemWidth: this.itemWidth,
-            itemHeight: this.itemHeight,
-            autoWidth: this.autoWidth,
-            autoHeight: this.autoHeight,
-            labelColor: this.itemLabelColor,
-            iconColor: this.itemIconColor,
-            disabledColor: this.itemDisabledColor,
-            onItemClick: () => {
-              this.onItemClick(index);
-            }
-          })
-          .rotate({ angle: this.dock === DOCK_BOTTOM ? 90 : 0 })
-          .transition(TransitionEffect.OPACITY.animation({ duration: 200 })
-            .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 })
-              .animation({ duration: 200 })))
-        }, (item: SideBarItemData, index: number) =>
-          `${index}_${item.label}_${item.subLabel ?? ''}_${item.enabled ?? true}`)
-      }
-      .constraintSize({
-        minWidth: this.autoWidth ? 0 : this.itemWidth + 4
+      // 方案 B · 贴边半隐把手内嵌主题色指示条
+      Column()
+        .width(this.dock === DOCK_BOTTOM ? 24 : 3.5)
+        .height(this.dock === DOCK_BOTTOM ? 3.5 : 24)
+        .borderRadius(2)
+        .backgroundColor(this.highlightIconColor)
+    }
+    .width(this.dock === DOCK_BOTTOM ? COLLAPSED_LENGTH : COLLAPSED_THICKNESS)
+    .height(this.dock === DOCK_BOTTOM ? COLLAPSED_THICKNESS : COLLAPSED_LENGTH)
+    .borderRadius(this.getCollapsedBorderRadius())
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .backgroundColor(this.capsuleColor)
+    .linearGradient({
+      angle: 180,
+      colors: [['#1FFFFFFF', 0], ['#00FFFFFF', 0.4]]
+    })
+    .border(this.getCollapsedBorder())
+    .shadow({
+      radius: 10,
+      color: $r('app.color.scrim'),
+      offsetX: 0,
+      offsetY: 2
+    })
+    .responseRegion(this.getCollapsedResponseRegion())
+    .onClick(() => this.expand())
+  }
+
+  @Builder
+  capsuleItems() {
+    ForEach(this.items, (item: SideBarItemData, index: number) => {
+      SideBarItem({
+        label: item.label !== undefined ? item.label : '',
+        subLabel: item.subLabel !== undefined ? item.subLabel : '',
+        icon: item.icon !== undefined ? item.icon : null,
+        horizontalIcon: item.horizontalIcon !== undefined ? item.horizontalIcon : null,
+        isEnabled: this.itemEnabled(item),
+        isHighlight: item.highlight === true,
+        isHorizontal: this.dock === DOCK_BOTTOM,
+        labelColor: this.itemLabelColor,
+        iconColor: this.itemIconColor,
+        disabledColor: this.itemDisabledColor,
+        highlightBgColor: this.highlightBgColor,
+        highlightIconColor: this.highlightIconColor,
+        onItemClick: () => {
+          this.onItemClick(index);
+        }
       })
-      .alignItems(HorizontalAlign.Center)
-      .padding({ top: 4, bottom: 4 })
+    }, (item: SideBarItemData, index: number) =>
+      `${index}_${item.label ?? ''}_${item.subLabel ?? ''}_${item.enabled ?? true}_${item.highlight ?? false}`)
+  }
+
+  @Builder
+  expandedCapsule() {
+    if (this.dock === DOCK_BOTTOM) {
+      Row({ space: 4 }) {
+        this.capsuleItems()
+      }
+      .height(EXPANDED_BREADTH)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 6, right: 6 })
       .borderRadius(this.capsuleRadius)
       .backgroundBlurStyle(BlurStyle.Thin)
       .backgroundColor(this.capsuleColor)
@@ -275,113 +405,221 @@ export struct SmartSideBar {
         colors: [['#1FFFFFFF', 0], ['#00FFFFFF', 0.4]]
       })
       .border(this.capsuleBorder)
-      .rotate({ angle: this.dock === DOCK_BOTTOM ? -90 : 0 })
-      .opacity(this.ready ? 1 : 0)
-      // 胶囊整体吞掉点击，避免落在空白处时穿透到下层列表
-      .hitTestBehavior(HitTestMode.Block)
-      .position({ x: this.centerX - this.layoutWidth / 2, y: this.centerY - this.layoutHeight / 2 })
-      .onAppear(() => {
-        this.initPosition();
+      .shadow({
+        radius: 12,
+        color: $r('app.color.scrim'),
+        offsetX: 0,
+        offsetY: 3
       })
-      .onAreaChange((oldArea: Area, newArea: Area) => {
+      // 吸收胶囊缝隙点击防止穿透到下层列表；禁止用 HitTestMode.Block（会拦截子节点点击）
+      .onClick(() => {
+      })
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
         let w = Number(newArea.width);
         let h = Number(newArea.height);
         if (w > 0 && h > 0) {
-          this.layoutWidth = w;
-          this.layoutHeight = h;
-          if (!this.ready) {
-            this.initPosition();
-          }
+          this.expandedW = w;
+          this.expandedH = h;
         }
       })
-      .parallelGesture(
-        PanGesture({ direction: PanDirection.All })
-          .onActionStart((event: GestureEvent) => {
-            this.dragStartX = this.centerX;
-            this.dragStartY = this.centerY;
-            if (event.fingerList.length > 0) {
-              this.fingerStartX = event.fingerList[0].globalX;
-              this.fingerStartY = event.fingerList[0].globalY;
-            }
+    } else {
+      Column({ space: 4 }) {
+        this.capsuleItems()
+      }
+      .width(EXPANDED_BREADTH)
+      .alignItems(HorizontalAlign.Center)
+      .padding({ top: 6, bottom: 6 })
+      .borderRadius(this.capsuleRadius)
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .backgroundColor(this.capsuleColor)
+      .linearGradient({
+        angle: 180,
+        colors: [['#1FFFFFFF', 0], ['#00FFFFFF', 0.4]]
+      })
+      .border(this.capsuleBorder)
+      .shadow({
+        radius: 12,
+        color: $r('app.color.scrim'),
+        offsetX: 0,
+        offsetY: 3
+      })
+      // 吸收胶囊缝隙点击防止穿透到下层列表；禁止用 HitTestMode.Block（会拦截子节点点击）
+      .onClick(() => {
+      })
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        let w = Number(newArea.width);
+        let h = Number(newArea.height);
+        if (w > 0 && h > 0) {
+          this.expandedW = w;
+          this.expandedH = h;
+        }
+      })
+    }
+  }
+
+  build() {
+    Stack() {
+      if (this.containerW > 0 && this.containerH > 0) {
+        Column() {
+          if (this.isCollapsed) {
+            this.collapsedHandle()
+          } else {
+            this.expandedCapsule()
+          }
+        }
+        .position({
+          x: this.getCurrentX(),
+          y: this.getCurrentY()
+        })
+        .scale(this.willCollapseOnDrop
+          ? { x: 0.86, y: 0.86 }
+          : (this.isDragging ? { x: 1.05, y: 1.05 } : { x: 1, y: 1 }))
+        .opacity(this.ready ? (this.willCollapseOnDrop ? 0.72 : 1) : 0)
+        .priorityGesture(
+          GestureGroup(
+            GestureMode.Sequence,
+            LongPressGesture({ repeat: false, duration: 280 })
+              .onAction(() => {
+                this.beginDrag();
+              })
+              .onActionEnd(() => {
+                if (!this.hasPanned) {
+                  this.finishDrag();
+                }
+              }),
+            PanGesture({ distance: 1 })
+              .onActionStart(() => {
+                this.hasPanned = true;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                this.updateDrag(event.offsetX, event.offsetY);
+              })
+              .onActionEnd(() => {
+                this.finishDrag();
+              })
+              .onActionCancel(() => {
+                this.finishDrag();
+              })
+          ).onCancel(() => {
+            this.finishDrag();
           })
-          .onActionUpdate((event: GestureEvent) => {
-            if (event.fingerList.length > 0) {
-              this.onDragUpdate(event.fingerList[0].globalX - this.fingerStartX,
-                event.fingerList[0].globalY - this.fingerStartY);
-            }
-          })
-          .onActionEnd(() => {
-            this.snapToNearest();
-          })
-      )
+        )
+      }
     }
     .width('100%')
     .height('100%')
     .hitTestBehavior(HitTestMode.Transparent)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      let w = Number(newArea.width);
+      let h = Number(newArea.height);
+      if (w > 0 && h > 0) {
+        this.containerW = w;
+        this.containerH = h;
+        if (!this.ready) {
+          this.initPosition();
+        }
+      }
+    })
   }
 }
 
 /**
- * 侧边胶囊里的一格：图标可选 + 文案 + 点击回调。
- * 由 SmartSideBar 内部使用，也可单独复用。
+ * 瘦身侧边胶囊里的一格：支持纯图标、高亮圆形主操作、紧凑文字（如 2/5 页码）。
  */
 @Component
 export struct SideBarItem {
-  /** @Prop：父组件更新 items 后，文案 / 副标题 / 禁用态要跟着刷新 */
   @Prop label: string = '';
-  /** 副标题，显示在文案下方 */
   @Prop subLabel: string = '';
   icon: Resource | null = null;
-  /** 避免与 CustomComponent 的 enabled() 属性重名 */
+  horizontalIcon: Resource | null = null;
   @Prop isEnabled: boolean = true;
-  itemWidth: number = 56;
-  itemHeight: number = 46;
-  /** 宽高自适应内容；false 时用 itemWidth / itemHeight 固定 */
-  autoWidth: boolean = false;
-  autoHeight: boolean = false;
+  @Prop isHighlight: boolean = false;
+  @Prop isHorizontal: boolean = false;
   labelColor: ResourceColor = $r('app.color.text_secondary');
   iconColor: ResourceColor = $r('app.color.text_primary');
   disabledColor: ResourceColor = $r('app.color.text_disabled');
+  highlightBgColor: ResourceColor = $r('app.color.brand_bg');
+  highlightIconColor: ResourceColor = $r('app.color.brand');
   onItemClick: () => void = () => {
   };
 
-  aboutToAppear(): void {
-    console.info(`[SideBarItem] label=${this.label}, subLabel=${this.subLabel}`);
+  private resolveIcon(): Resource | null {
+    if (this.isHorizontal && this.horizontalIcon !== null) {
+      return this.horizontalIcon;
+    }
+    return this.icon;
   }
 
   build() {
-    Column({ space: 2 }) {
-      if (this.icon !== null) {
-        SymbolGlyph(this.icon)
+    if (this.isHighlight && this.resolveIcon() !== null) {
+      // 主操作：浅色圆底 + 主题色图标
+      Stack() {
+        SymbolGlyph(this.resolveIcon()!)
           .fontSize(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor([this.isEnabled ? this.highlightIconColor : this.disabledColor])
+      }
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(this.highlightBgColor)
+      .onClick(() => {
+        if (this.isEnabled) {
+          this.onItemClick();
+        }
+      })
+    } else if (this.resolveIcon() !== null && this.label.length === 0) {
+      // 纯图标格（如上一页 / 下一页箭头）
+      Stack() {
+        SymbolGlyph(this.resolveIcon()!)
+          .fontSize(20)
+          .fontWeight(FontWeight.Medium)
           .fontColor([this.isEnabled ? this.iconColor : this.disabledColor])
       }
-      Text(this.label)
-        .fontSize(10)
-        .maxLines(2)
-        .textAlign(TextAlign.Center)
-        .fontColor(this.isEnabled ? this.labelColor : this.disabledColor)
-      if (this.subLabel.length > 0) {
-        Text(this.subLabel)
-          .fontSize(8)
-          .maxLines(2)
-          .textAlign(TextAlign.Center)
-          .fontColor(this.isEnabled ? this.labelColor : this.disabledColor)
+      .width(this.isHorizontal ? 38 : 44)
+      .height(this.isHorizontal ? 44 : 38)
+      .borderRadius(18)
+      .onClick(() => {
+        if (this.isEnabled) {
+          this.onItemClick();
+        }
+      })
+    } else {
+      // 紧凑文字格（如 2/5 页码）或图标+文字格
+      Column({ space: 2 }) {
+        if (this.resolveIcon() !== null) {
+          SymbolGlyph(this.resolveIcon()!)
+            .fontSize(20)
+            .fontColor([this.isEnabled ? this.iconColor : this.disabledColor])
+        }
+        if (this.label.length > 0) {
+          Text(this.label)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .minFontSize(9)
+            .maxFontSize(12)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
+            .fontFeature('"tnum" 1')
+            .fontColor(this.isEnabled ? this.labelColor : this.disabledColor)
+        }
+        if (this.subLabel.length > 0) {
+          Text(this.subLabel)
+            .fontSize(9)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
+            .fontColor(this.isEnabled ? this.labelColor : this.disabledColor)
+        }
       }
+      .width(this.isHorizontal ? undefined : 46)
+      .height(this.isHorizontal ? 44 : 32)
+      .padding(this.isHorizontal ? { left: 8, right: 8 } : { left: 2, right: 2 })
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        if (this.isEnabled) {
+          this.onItemClick();
+        }
+      })
     }
-    // 不直接设宽高：数值作为最小尺寸，auto 时完全由内容撑开
-    .constraintSize({
-      minWidth: this.autoWidth ? 0 : this.itemWidth,
-      minHeight: this.autoHeight ? 0 : this.itemHeight
-    })
-    .padding(this.autoWidth || this.autoHeight ? { left: 8, right: 8, top: 4, bottom: 4 } : 0)
-    .justifyContent(FlexAlign.Center)
-    // 禁用态不能用 .enabled(false)：那会让组件退出命中测试，点击直接穿透到下层列表
-    .hitTestBehavior(HitTestMode.Block)
-    .onClick(() => {
-      if (this.isEnabled) {
-        this.onItemClick();
-      }
-    })
   }
 }

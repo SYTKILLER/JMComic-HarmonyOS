@@ -55,7 +55,7 @@ struct AlbumDetailPage {
   @State showGripCapsule: boolean = true;
   /** 胶囊当前停靠侧：0=右侧，2=左侧（握姿变化时同步更新；手动拖拽仅临时覆盖） */
   @State capsuleSide: number = 0;
-  /** 胶囊是否处于贴边收起态（32vp 圆形，静默持久化） */
+  /** 胶囊是否处于贴边半隐把手收起态（24×64vp，静默持久化） */
   @State isCapsuleCollapsed: boolean = false;
   /** 胶囊中心距底安全区偏移（vp，静默持久化，默认 317） */
   @State capsuleCenterFromBottom: number = 317;
@@ -73,7 +73,8 @@ struct AlbumDetailPage {
   private hasPannedCapsule: boolean = false;
   private readonly capsuleExpandedW: number = 60;
   private readonly capsuleExpandedH: number = 170;
-  private readonly capsuleCollapsedSize: number = 32;
+  private readonly capsuleCollapsedW: number = 24;
+  private readonly capsuleCollapsedH: number = 64;
   private lastReadChapterId: string = '';
   private albumId: number = 0;
   private apiService: ApiService = ApiService.getInstance();
@@ -628,15 +629,15 @@ struct AlbumDetailPage {
   }
 
   private getCapsuleWidth(): number {
-    return this.isCapsuleCollapsed ? this.capsuleCollapsedSize : this.capsuleExpandedW;
+    return this.isCapsuleCollapsed ? this.capsuleCollapsedW : this.capsuleExpandedW;
   }
 
   private getCapsuleHeight(): number {
-    return this.isCapsuleCollapsed ? this.capsuleCollapsedSize : this.capsuleExpandedH;
+    return this.isCapsuleCollapsed ? this.capsuleCollapsedH : this.capsuleExpandedH;
   }
 
   private getCapsuleDockMargin(): number {
-    return this.isCapsuleCollapsed ? 6 : 12;
+    return this.isCapsuleCollapsed ? 0 : 12;
   }
 
   private getCapsuleDockX(): number {
@@ -740,7 +741,7 @@ struct AlbumDetailPage {
   }
 
   /**
-   * 智感握姿侧边胶囊：支持长按拖拽移动、松手左右自动吸附、拖至边缘收起为 32vp 圆形。
+   * 智感握姿侧边胶囊：支持长按拖拽移动、松手左右自动吸附、拖至边缘收起为 24×64vp 贴边半隐把手。
    * 握姿变化时展开态与收起态均自动换边；手动拖拽换边为临时落位，折叠态与纵向位置静默持久化。
    */
   @Builder
@@ -748,21 +749,36 @@ struct AlbumDetailPage {
     Column() {
       if (this.isCapsuleCollapsed) {
         Stack() {
-          SymbolGlyph(this.capsuleSide === 2 ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_left'))
-            .fontSize(16)
-            .fontColor([$r('app.color.text_primary')])
+          // 方案 B · 贴边半隐把手内嵌主题色竖向指示条
+          Column()
+            .width(3.5)
+            .height(24)
+            .borderRadius(2)
+            .backgroundColor($r('app.color.brand'))
         }
-        .width(this.capsuleCollapsedSize)
-        .height(this.capsuleCollapsedSize)
-        .borderRadius(this.capsuleCollapsedSize / 2)
+        .width(this.capsuleCollapsedW)
+        .height(this.capsuleCollapsedH)
+        .borderRadius(this.capsuleSide === 2
+          ? { topLeft: 0, bottomLeft: 0, topRight: 14, bottomRight: 14 }
+          : { topLeft: 14, bottomLeft: 14, topRight: 0, bottomRight: 0 })
         .backgroundBlurStyle(BlurStyle.Thin)
         .backgroundColor($r('app.color.overlay_bg'))
         .linearGradient({
           angle: 180,
           colors: [['#1FFFFFFF', 0], ['#00FFFFFF', 0.4]]
         })
-        .border(HAIRLINE_BORDER)
-        .responseRegion({ x: -6, y: -6, width: 44, height: 44 })
+        .border(this.capsuleSide === 2
+          ? { width: { left: 0, top: 0.5, right: 0.5, bottom: 0.5 }, color: $r('sys.color.comp_divider') }
+          : { width: { left: 0.5, top: 0.5, right: 0, bottom: 0.5 }, color: $r('sys.color.comp_divider') })
+        .shadow({
+          radius: 10,
+          color: $r('app.color.scrim'),
+          offsetX: 0,
+          offsetY: 2
+        })
+        .responseRegion(this.capsuleSide === 2
+          ? { x: 0, y: -4, width: 40, height: this.capsuleCollapsedH + 8 }
+          : { x: -16, y: -4, width: 40, height: this.capsuleCollapsedH + 8 })
         .onClick(() => this.expandCapsule())
       } else {
         Column({ space: 4 }) {

@@ -977,42 +977,52 @@ struct SearchPage {
         .backdropBlur(20)
         .zIndex(10)
 
-        // 搜索态常驻侧栏：上一页 / 排序 / 页码 / 下一页，方向跟随智感握姿
+        // 搜索态瘦身纯图标侧边胶囊：上一页 / 紧凑页码 / 筛选主操作 / 下一页；支持长按拖拽与贴边半隐收起
         if (this.hasSearched && this.keyword.trim().length > 0
           && !/^\d+$/.test(this.keyword.trim())) {
           SmartSideBar({
             items: [
               // 滚动模式不需要翻页按钮，触顶/触底自动加载
               ...(!this.scrollMode
-                ? [{ label: '上一页', enabled: this.currentPage > 1 } as SideBarItemData] : []),
+                ? [{
+                  icon: $r('sys.symbol.chevron_up'),
+                  horizontalIcon: $r('sys.symbol.chevron_left'),
+                  enabled: this.currentPage > 1
+                } as SideBarItemData] : []),
               {
-                label: ORDER_NAME_MAP[this.filterOrder] ?? '最新',
-                // 未拿到总数时不显示副标题，避免闪一下"共 0 部"
-                subLabel: this.totalCount > 0 ? `共 ${this.totalCount} 部` : ''
+                label: `${this.currentPage}/${this.totalPages}`
               } as SideBarItemData,
               {
-                label: `${this.currentPage}/${this.totalPages} 页`
+                icon: $r('sys.symbol.slider_horizontal_2'),
+                highlight: true
               } as SideBarItemData,
               ...(!this.scrollMode
-                ? [{ label: '下一页', enabled: this.currentPage < this.totalPages } as SideBarItemData] : [])
+                ? [{
+                  icon: $r('sys.symbol.chevron_down'),
+                  horizontalIcon: $r('sys.symbol.chevron_right'),
+                  enabled: this.currentPage < this.totalPages
+                } as SideBarItemData] : [])
             ],
             onItemClick: (index: number) => {
-              // 翻页模式 index 0=上一页、1=排序（纯展示）、2=页码、3=下一页；
-              // 滚动模式 index 0=排序（纯展示）、1=页码
+              // 翻页模式 index 0=上一页、1=页码跳转、2=筛选、3=下一页；
+              // 滚动模式 index 0=页码跳转、1=筛选
               if (this.scrollMode) {
-                if (index === 1) {
+                if (index === 0) {
                   this.openPageJumpDialog();
+                } else if (index === 1) {
+                  this.showFilterSheet = true;
                 }
                 return;
               }
               if (index === 0) {
                 this.goToPage(this.currentPage - 1);
-              } else if (index === 2) {
+              } else if (index === 1) {
                 this.openPageJumpDialog();
+              } else if (index === 2) {
+                this.showFilterSheet = true;
               } else if (index === 3) {
                 this.goToPage(this.currentPage + 1);
               }
-              // index 1 = 排序，纯展示，不响应点击
             },
             defaultDock: 1,
             storageKey: 'searchSideBar'
